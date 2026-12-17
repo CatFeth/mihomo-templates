@@ -133,7 +133,7 @@ dns:
   nameserver-policy:
     rule-set:geosite-private:
       - system
-    "rule-set:cdn,doh,companies,telegram,tiktok,twitch,reddit,netflix,discord,anime,remnawave,ai,ai-cn,nintendo,blizzard,ea,ubisoft,roblox,modrinth,music,file-sharing": *dns_proxy
+    "rule-set:cdn,doh,companies,telegram,tiktok,twitch,reddit,netflix,discord,anime,remnawave,ai,ai-cn,roblox,music,file-sharing": *dns_proxy
 
 proxy-providers:
   sub:
@@ -155,7 +155,7 @@ proxy-providers:
 proxies:
   - name: DNS-OUT
     type: dns
-
+        
 proxy-groups:
   - name: ⚫ VPN
     type: select
@@ -231,21 +231,9 @@ rule-providers:
   ai-cn: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/category-ai-cn.mrs}
   ai-ru: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/category-ai-ru.mrs}
 
-# Games Companies
-  steam: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/steam.mrs}
-  rockstar: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/rockstar.mrs}
-  epicgames: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/epicgames.mrs}
-  nintendo: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/nintendo.mrs}
-  blizzard: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/blizzard.mrs}
-  ea: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/ea.mrs}
-  gog: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/gog.mrs}
-  riot: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/riot.mrs}
-  ubisoft: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/ubisoft.mrs}
-
 # Games
   games-direct: {<<: *rp_classical, url: https://github.com/legiz-ru/mihomo-rule-sets/raw/main/other/games-direct.yaml}
   roblox: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/roblox.mrs}
-  modrinth: {<<: *rp_domain, url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/modrinth.mrs}
 
 # Music
   music: {<<: *rp_domain, url: https://raw.githubusercontent.com/CatFeth/mihomo-templates/refs/heads/main/geo/geosite/music.mrs}
@@ -269,6 +257,7 @@ rules:
   - OR,((RULE-SET,geosite-ru),(RULE-SET,geoip-ru),(RULE-SET,geosite-ru-2),(RULE-SET,geoip-ru-2)),DIRECT
   # ASN | RU
     # CDN
+  - RULE-SET,as-ngenix,DIRECT
   - RULE-SET,as-ddosguard,DIRECT
   - RULE-SET,as-curator@ru,DIRECT
   - RULE-SET,as-stormwall@ru,DIRECT
@@ -301,15 +290,9 @@ rules:
   # AI
   - RULE-SET,ai-ru,DIRECT
   - OR,((RULE-SET,ai),(RULE-SET,ai-cn)),⚫ VPN
-  # Games Companies
-  - OR,((RULE-SET,steam),(RULE-SET,rockstar),(RULE-SET,epicgames),(RULE-SET,gog),(RULE-SET,riot)),DIRECT
-  - OR,((RULE-SET,ubisoft),(RULE-SET,nintendo),(RULE-SET,blizzard)),⚫ VPN
   # Games
   - RULE-SET,roblox,⚫ VPN
-  - RULE-SET,modrinth,⚫ VPN
   - RULE-SET,games-direct,DIRECT
-  - DOMAIN-SUFFIX,vivox.com,DIRECT
-  - DOMAIN-SUFFIX,vivox.unity.cn,DIRECT
   # Music
   - RULE-SET,music,⚫ VPN
   # File Sharing

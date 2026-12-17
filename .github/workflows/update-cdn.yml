@@ -5,13 +5,16 @@ on:
   schedule:
     - cron: '0 3 * * *'
 
+concurrency:
+  group: update-rules
+  cancel-in-progress: false
+
 jobs:
   update-cdn:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      CURL_OPTS: -fsSL --retry 3 --retry-delay 2 --retry-connrefused
       SRC_BASE: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/asn
       LIST_FILE: asn/cdn.list
       MRS_FILE: asn/cdn.mrs
@@ -20,43 +23,65 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Generate cdn.list
         run: |
-          set -uo pipefail
+          set -euo pipefail
+
+          CURL_OPTS=(-sSL --retry 3 --retry-delay 2 --retry-connrefused)
+          TMP_GROUP=$(mktemp)
+          TMP_ASN=$(mktemp)
+          trap 'rm -f "$TMP_GROUP" "$TMP_ASN"' EXIT
 
           declare -A CDN_GROUPS
           CDN_GROUPS[Cloudflare]="13335 209242 14789 202623 395747 203898 139242 394536 400095 132892 402542"
-          CDN_GROUPS[Amazon]="16509 14618 55960 8987 7224 135629 801 274698 264167 401395 36263 62785 21664"
-          CDN_GROUPS[Akamai]="63949 55836 9002 20940 32787 3303 6762 200005 12222 24319 35994 34164 36183 16625 21342 31108 26008 17204 49846 213120 33905 393560"
+          CDN_GROUPS[Amazon]="16509 14618 55960 8987 7224 135629 801 401395 36263 62785 21664"
+          CDN_GROUPS[Akamai]="63949 20940 32787 200005 12222 24319 35994 34164 36183 16625 21342 31108 26008 17204 49846 213120 33905 393560"
           CDN_GROUPS[Datacamp]="60068 212238 211612"
           CDN_GROUPS[Gcore]="199524 202422"
 
-          ORDER="Cloudflare Amazon Akamai Datacamp Gcore"
+          ORDER=(Cloudflare Amazon Akamai Datacamp Gcore)
 
           mkdir -p "$(dirname "$LIST_FILE")"
           : > "$LIST_FILE"
 
-          for name in $ORDER; do
-            echo "# $name" >> "$LIST_FILE"
-            : > cdn_tmp.txt
+          FIRST=1
+          for name in "${ORDER[@]}"; do
+            : > "$TMP_GROUP"
 
             for asn in ${CDN_GROUPS[$name]}; do
               url="$SRC_BASE/AS${asn}.list"
               echo "-> AS${asn} ($name)"
-              if ! curl $CURL_OPTS "$url" >> cdn_tmp.txt; then
-                echo "::warning::AS${asn} ($name) недоступен, пропускаю"
+              : > "$TMP_ASN"
+              HTTP_CODE=$(curl "${CURL_OPTS[@]}" -w '%{http_code}' -o "$TMP_ASN" "$url" || echo "000")
+              if [ "$HTTP_CODE" = "200" ]; then
+                cat "$TMP_ASN" >> "$TMP_GROUP"
+                echo >> "$TMP_GROUP"
+              elif [ "$HTTP_CODE" = "404" ]; then
+                echo "::warning::AS${asn} ($name) не найден (HTTP 404), пропускаю"
+              else
+                echo "::error::Сбой загрузки AS${asn} ($name), HTTP $HTTP_CODE"
+                exit 1
               fi
-              echo >> cdn_tmp.txt
             done
 
-            grep -v '^[[:space:]]*$' cdn_tmp.txt | sort -u >> "$LIST_FILE"
-            echo >> "$LIST_FILE"
-          done
+            CLEANED=$(tr -d '\r' < "$TMP_GROUP" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -vE '^(#|[[:space:]]*$)' | sort -u || true)
+            if [ -z "$CLEANED" ]; then
+              echo "::error::Группа $name пуста!"
+              exit 1
+            fi
 
-          rm -f cdn_tmp.txt
-          grep -qvE '^(#|[[:space:]]*$)' "$LIST_FILE" || { echo "::error::$LIST_FILE пуст!"; exit 1; }
+            if [ "$FIRST" -eq 0 ]; then
+              echo >> "$LIST_FILE"
+            fi
+            FIRST=0
+            {
+              echo "# $name"
+              echo "$CLEANED"
+            } >> "$LIST_FILE"
+          done
 
           echo "Итого строк:"
           wc -l "$LIST_FILE"
@@ -64,13 +89,18 @@ jobs:
       - name: Install mihomo
         run: |
           set -euo pipefail
-          M_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest | sed 's|.*/v||')
+          CURL_OPTS=(-fsSL --retry 3 --retry-delay 2 --retry-connrefused)
+          M_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest | sed -n 's|.*/tag/v||p')
+          if [ -z "$M_VER" ]; then
+            echo "::error::Не удалось определить версию mihomo"
+            exit 1
+          fi
           echo "mihomo version: $M_VER"
-          curl $CURL_OPTS -o mihomo.gz \
+          curl "${CURL_OPTS[@]}" -o /tmp/mihomo.gz \
             "https://github.com/MetaCubeX/mihomo/releases/download/v${M_VER}/mihomo-linux-amd64-v${M_VER}.gz"
-          gunzip -f mihomo.gz
-          chmod +x mihomo
-          sudo mv mihomo /usr/local/bin/mihomo
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+          sudo mv /tmp/mihomo /usr/local/bin/mihomo
           mihomo -v
 
       - name: Convert cdn.list to cdn.mrs
@@ -84,9 +114,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
           git config user.name "actions-user"
           git config user.email "actions@github.com"
           git add "$LIST_FILE" "$MRS_FILE"
-          git commit -m "Update CDN ASN rules ($(date -u +%Y-%m-%d))" || { echo "Изменений нет"; exit 0; }
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${GITHUB_REF_NAME}"
+          if git diff --cached --quiet; then
+            echo "Изменений нет"
+            exit 0
+          fi
+          git commit -m "Update CDN ASN rules ($(date -u +%Y-%m-%d))"
+          git pull --rebase "$REMOTE_URL" "${GITHUB_REF_NAME}"
+          git push "$REMOTE_URL" "HEAD:${GITHUB_REF_NAME}"

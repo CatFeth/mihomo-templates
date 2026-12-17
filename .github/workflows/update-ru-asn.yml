@@ -5,81 +5,106 @@ on:
   schedule:
     - cron: '30 3 * * *'
 
+concurrency:
+  group: update-rules
+  cancel-in-progress: false
+
 jobs:
   update-ru-asn:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      CURL_OPTS: -fsSL --retry 3 --retry-delay 2 --retry-connrefused
       SRC_BASE: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/asn
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Generate yandex.list
+      - name: Generate yandex.list and vk.list
         run: |
-          set -uo pipefail
-          LIST_FILE="asn/yandex.list"
-          mkdir -p "$(dirname "$LIST_FILE")"
-          : > "$LIST_FILE"
+          set -euo pipefail
 
-          YANDEX_ASNS="13238 200350 208398 44534 202611 207207 215013 210656 208795 208722 212066"
+          CURL_OPTS=(-sSL --retry 3 --retry-delay 2 --retry-connrefused)
+          TMP_ASN=$(mktemp)
+          trap 'rm -f "$TMP_ASN"' EXIT
 
-          for asn in $YANDEX_ASNS; do
-            echo "-> AS${asn} (Yandex)"
-            if curl $CURL_OPTS "$SRC_BASE/AS${asn}.list" -o asn_tmp.txt && [ -s asn_tmp.txt ]; then
-              echo "# ASN ${asn}" >> "$LIST_FILE"
-              grep -v '^[[:space:]]*$' asn_tmp.txt >> "$LIST_FILE"
-              echo >> "$LIST_FILE"
-            else
-              echo "::warning::AS${asn} недоступен или пуст, пропускаю"
+          build_asn_list() {
+            local list_file="$1"
+            local label="$2"
+            shift 2
+            local asns=("$@")
+
+            mkdir -p "$(dirname "$list_file")"
+            : > "$list_file"
+
+            local first=1
+            local loaded=0
+
+            for asn in "${asns[@]}"; do
+              echo "-> AS${asn} (${label})"
+              : > "$TMP_ASN"
+              local http_code
+              http_code=$(curl "${CURL_OPTS[@]}" -w '%{http_code}' -o "$TMP_ASN" "$SRC_BASE/AS${asn}.list" || echo "000")
+              if [ "$http_code" = "200" ]; then
+                local cleaned
+                cleaned=$(tr -d '\r' < "$TMP_ASN" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -vE '^(#|[[:space:]]*$)' | sort -u || true)
+                if [ -n "$cleaned" ]; then
+                  if [ "$first" -eq 0 ]; then
+                    echo >> "$list_file"
+                  fi
+                  first=0
+                  {
+                    echo "# ASN ${asn}"
+                    echo "$cleaned"
+                  } >> "$list_file"
+                  loaded=$((loaded + 1))
+                else
+                  echo "::warning::AS${asn} (${label}) пуст, пропускаю"
+                fi
+              elif [ "$http_code" = "404" ]; then
+                echo "::warning::AS${asn} (${label}) не найден (HTTP 404), пропускаю"
+              else
+                echo "::error::Сбой загрузки AS${asn} (${label}), HTTP ${http_code}"
+                exit 1
+              fi
+            done
+
+            if [ "$loaded" -eq 0 ]; then
+              echo "::error::${list_file} пуст!"
+              exit 1
             fi
-          done
-          rm -f asn_tmp.txt
 
-          grep -qvE '^(#|[[:space:]]*$)' "$LIST_FILE" || { echo "::error::$LIST_FILE пуст!"; exit 1; }
-          echo "Итого строк в yandex.list:"
-          wc -l "$LIST_FILE"
+            echo "Итого строк в ${list_file} (загружено ASN: ${loaded}/${#asns[@]}):"
+            wc -l "$list_file"
+          }
 
-      - name: Generate vk.list
-        run: |
-          set -uo pipefail
-          LIST_FILE="asn/vk.list"
-          mkdir -p "$(dirname "$LIST_FILE")"
-          : > "$LIST_FILE"
+          # Примечание: AS208722 принадлежит Nebius DC Oy (бывш. финский ЦОД Яндекса)
+          YANDEX_ASNS=(13238 200350 208398 44534 202611 207207 215013 210656 208795 208722 212066)
+          # Удалён неактивный AS199295 (не анонсируется в BGP с июня 2026, отдавал HTTP 404)
+          VK_ASNS=(47541 47542 28709 62243 207581 21051 47764 49281 49988 60476 61178 57973 205830 60863 201817 207970)
 
-          VK_ASNS="47541 47542 28709 62243 207581 21051 47764 49281 49988 60476 61178 57973 205830 60863 199295 201817 207970"
-
-          for asn in $VK_ASNS; do
-            echo "-> AS${asn} (VK)"
-            if curl $CURL_OPTS "$SRC_BASE/AS${asn}.list" -o asn_tmp.txt && [ -s asn_tmp.txt ]; then
-              echo "# ASN ${asn}" >> "$LIST_FILE"
-              grep -v '^[[:space:]]*$' asn_tmp.txt >> "$LIST_FILE"
-              echo >> "$LIST_FILE"
-            else
-              echo "::warning::AS${asn} недоступен или пуст, пропускаю"
-            fi
-          done
-          rm -f asn_tmp.txt
-
-          grep -qvE '^(#|[[:space:]]*$)' "$LIST_FILE" || { echo "::error::$LIST_FILE пуст!"; exit 1; }
-          echo "Итого строк в vk.list:"
-          wc -l "$LIST_FILE"
+          build_asn_list "asn/yandex.list" "Yandex" "${YANDEX_ASNS[@]}"
+          build_asn_list "asn/vk.list" "VK" "${VK_ASNS[@]}"
 
       - name: Install mihomo
         run: |
           set -euo pipefail
-          M_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest | sed 's|.*/v||')
+          CURL_OPTS=(-fsSL --retry 3 --retry-delay 2 --retry-connrefused)
+          M_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest | sed -n 's|.*/tag/v||p')
+          if [ -z "$M_VER" ]; then
+            echo "::error::Не удалось определить версию mihomo"
+            exit 1
+          fi
           echo "mihomo version: $M_VER"
-          curl $CURL_OPTS -o mihomo.gz \
+          curl "${CURL_OPTS[@]}" -o /tmp/mihomo.gz \
             "https://github.com/MetaCubeX/mihomo/releases/download/v${M_VER}/mihomo-linux-amd64-v${M_VER}.gz"
-          gunzip -f mihomo.gz
-          chmod +x mihomo
-          sudo mv mihomo /usr/local/bin/mihomo
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+          sudo mv /tmp/mihomo /usr/local/bin/mihomo
           mihomo -v
 
       - name: Convert lists to .mrs
@@ -94,9 +119,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
           git config user.name "actions-user"
           git config user.email "actions@github.com"
           git add asn/yandex.list asn/yandex.mrs asn/vk.list asn/vk.mrs
-          git commit -m "Update Yandex and VK ASN rules ($(date -u +%Y-%m-%d))" || { echo "Изменений нет"; exit 0; }
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${GITHUB_REF_NAME}"
+          if git diff --cached --quiet; then
+            echo "Изменений нет"
+            exit 0
+          fi
+          git commit -m "Update Yandex and VK ASN rules ($(date -u +%Y-%m-%d))"
+          git pull --rebase "$REMOTE_URL" "${GITHUB_REF_NAME}"
+          git push "$REMOTE_URL" "HEAD:${GITHUB_REF_NAME}"

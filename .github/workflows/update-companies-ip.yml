@@ -5,13 +5,16 @@ on:
   schedule:
     - cron: '0 4 * * *'
 
+concurrency:
+  group: update-rules
+  cancel-in-progress: false
+
 jobs:
   update-companies:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      CURL_OPTS: -fsSL --retry 3 --retry-delay 2 --retry-connrefused
       LIST_FILE: geo/geoip/companies-ip.list
       MRS_FILE: geo/geoip/companies-ip.mrs
 
@@ -19,11 +22,16 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Generate companies-ip.list
         run: |
-          set -uo pipefail
+          set -euo pipefail
+
+          CURL_OPTS=(-fsSL --retry 3 --retry-delay 2 --retry-connrefused)
+          TMP_FILE=$(mktemp)
+          trap 'rm -f "$TMP_FILE"' EXIT
 
           mkdir -p "$(dirname "$LIST_FILE")"
           : > "$LIST_FILE"
@@ -40,28 +48,38 @@ jobs:
           COMPANIES[DeepL]="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/asn/AS60550.list"
           COMPANIES[Pinterest]="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/asn/AS53620.list"
 
-          ORDER="Google GitHub Telegram TikTok Twitter Apple Netflix Facebook DeepL Pinterest"
+          ORDER=(Google GitHub Telegram TikTok Twitter Apple Netflix Facebook DeepL Pinterest)
 
-          for name in $ORDER; do
+          FIRST=1
+          for name in "${ORDER[@]}"; do
             echo "-> Processing $name"
-            echo "# $name" >> "$LIST_FILE"
-            : > company_tmp.txt
+            : > "$TMP_FILE"
 
             for url in ${COMPANIES[$name]}; do
               echo "   Downloading: $url"
-              if ! curl $CURL_OPTS "$url" >> company_tmp.txt; then
-                echo "::warning::Не удалось скачать $url"
+              if ! curl "${CURL_OPTS[@]}" "$url" >> "$TMP_FILE"; then
+                echo "::error::Не удалось скачать $url ($name)"
+                exit 1
               fi
-              echo >> company_tmp.txt
+              echo >> "$TMP_FILE"
             done
 
-            # Очищаем от пустых строк, убираем дубликаты и дописываем в итоговый список
-            grep -v '^[[:space:]]*$' company_tmp.txt | sort -u >> "$LIST_FILE"
-            echo >> "$LIST_FILE"
-          done
+            # Очищаем от CR, пустых строк и комментариев, убираем дубликаты
+            CLEANED=$(tr -d '\r' < "$TMP_FILE" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -vE '^(#|[[:space:]]*$)' | sort -u || true)
+            if [ -z "$CLEANED" ]; then
+              echo "::error::Список для $name пуст!"
+              exit 1
+            fi
 
-          rm -f company_tmp.txt
-          grep -qvE '^(#|[[:space:]]*$)' "$LIST_FILE" || { echo "::error::$LIST_FILE пуст!"; exit 1; }
+            if [ "$FIRST" -eq 0 ]; then
+              echo >> "$LIST_FILE"
+            fi
+            FIRST=0
+            {
+              echo "# $name"
+              echo "$CLEANED"
+            } >> "$LIST_FILE"
+          done
 
           echo "Итого строк в $LIST_FILE:"
           wc -l "$LIST_FILE"
@@ -69,13 +87,18 @@ jobs:
       - name: Install mihomo
         run: |
           set -euo pipefail
-          M_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest | sed 's|.*/v||')
+          CURL_OPTS=(-fsSL --retry 3 --retry-delay 2 --retry-connrefused)
+          M_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest | sed -n 's|.*/tag/v||p')
+          if [ -z "$M_VER" ]; then
+            echo "::error::Не удалось определить версию mihomo"
+            exit 1
+          fi
           echo "mihomo version: $M_VER"
-          curl $CURL_OPTS -o mihomo.gz \
+          curl "${CURL_OPTS[@]}" -o /tmp/mihomo.gz \
             "https://github.com/MetaCubeX/mihomo/releases/download/v${M_VER}/mihomo-linux-amd64-v${M_VER}.gz"
-          gunzip -f mihomo.gz
-          chmod +x mihomo
-          sudo mv mihomo /usr/local/bin/mihomo
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+          sudo mv /tmp/mihomo /usr/local/bin/mihomo
           mihomo -v
 
       - name: Convert companies-ip.list to companies-ip.mrs
@@ -89,9 +112,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
           git config user.name "actions-user"
           git config user.email "actions@github.com"
           git add "$LIST_FILE" "$MRS_FILE"
-          git commit -m "Update companies-ip rules ($(date -u +%Y-%m-%d))" || { echo "Изменений нет"; exit 0; }
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${GITHUB_REF_NAME}"
+          if git diff --cached --quiet; then
+            echo "Изменений нет"
+            exit 0
+          fi
+          git commit -m "Update companies-ip rules ($(date -u +%Y-%m-%d))"
+          git pull --rebase "$REMOTE_URL" "${GITHUB_REF_NAME}"
+          git push "$REMOTE_URL" "HEAD:${GITHUB_REF_NAME}"

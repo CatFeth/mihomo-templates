@@ -98,5 +98,12 @@ payload:
   - DOMAIN-SUFFIX,7tv.app
   - DOMAIN-SUFFIX,7tv.io
   
+  # Modrinth
+  - DOMAIN-SUFFIX,modrinth.com
+
+  # Vivox
+  - DOMAIN-SUFFIX,vivox.com
+  - DOMAIN-SUFFIX,vivox.unity.cn
+
   # WallCloud
   - DOMAIN-SUFFIX,wallscloud.net
