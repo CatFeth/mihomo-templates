@@ -97,5 +97,6 @@ payload:
   # 7TV
   - DOMAIN-SUFFIX,7tv.app
   - DOMAIN-SUFFIX,7tv.io
+  
   # WallCloud
   - DOMAIN-SUFFIX,wallscloud.net
