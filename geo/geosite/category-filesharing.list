@@ -45,21 +45,16 @@ paper-attachments.s3.amazonaws.com
 
 # Onedrive
 +.1drv.com
++.1drv.ms
 +.livefilestore.com
-+.microsoftpersonalcontent.com
-+.oneclient.sfx.ms
-+.onedrive
++.onedrive.co
++.onedrive.co.uk
 +.onedrive.com
++.onedrive.eu
 +.onedrive.live.com
-+.onedriveupdater
-+.photos.live.com
-+.sharepoint.cn
-+.sharepoint.com
-+.sharepointonline.com
-+.skydrive.wns.windows.com
-+.spoprod-a.akamaihd.net
++.onedrive.net
++.onedrive.org
 +.storage.live.com
-+.storage.msn.com
 
 # Google Drive
 +.drive.google.com
